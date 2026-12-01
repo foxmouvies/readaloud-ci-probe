@@ -136,7 +136,7 @@ jobs:
           FF=$(npx --yes @puppeteer/browsers install firefox@stable --path $HOME/cft | tail -1 | awk '{print $2}')
           echo "FF=$FF" >> $GITHUB_ENV; echo "$FF"
           sudo apt-get update -qq && sudo apt-get install -y -qq xvfb >/dev/null
-          cat > harness/ffplay.js <<'FJS'
+          cat > ffplay.js <<'FJS'
           process.on("unhandledrejection",e=>console.error("unhandled",String(e&&e.message).slice(0,100)));
           // Plain-page PLAYBACK probe in Firefox (NOT the extension shell: no background, no content script, no offscreen).
           // Real production shim.js + worker.js + scheduler + AudioContext playback, served over 127.0.0.1 WITHOUT
@@ -213,7 +213,7 @@ jobs:
            try{await br.close();}catch(e){} srv.close(); process.exit(0);
           })();
           FJS
-          node --check harness/ffplay.js
+          node --check ffplay.js
       - name: Run sweep (rotating order, per-run CPU/RAM capture)
         env:
           TRIALS: ${{ inputs.trials }}
