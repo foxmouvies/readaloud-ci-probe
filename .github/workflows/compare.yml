@@ -1,4 +1,4 @@
-name: dev cycle 6 shipping-config verification (fb40 split + adaptive COI-gated threads; scratch, no product change)
+name: dev cycle 7 firefox shipping-config verification (plain page, no COI = Firefox extension reality; scratch, no product change)
 on:
   workflow_dispatch:
     inputs:
@@ -130,25 +130,103 @@ jobs:
           ls /tmp/d56ext | head -10
           node harness/busy.js
           sha256sum /tmp/shipevt/piper/shim.js /tmp/ship/piper/shim.js /tmp/ship/piper/worker.js /tmp/shipevt/piper/worker.js harness/rd-ci.js harness/summarize.js
-      - name: Install puppeteer-core and Chrome for Testing
+      - name: Install puppeteer-core and Firefox
         run: |
           cd harness && npm init -y >/dev/null && npm i puppeteer-core@25.18.1 >/dev/null
-          CH=$(npx --yes @puppeteer/browsers install chrome@stable --path $HOME/cft | tail -1 | awk '{print $2}')
-          echo "CHROME=$CH" >> $GITHUB_ENV; echo "$CH"
+          FF=$(npx --yes @puppeteer/browsers install firefox@stable --path $HOME/cft | tail -1 | awk '{print $2}')
+          echo "FF=$FF" >> $GITHUB_ENV; echo "$FF"
           sudo apt-get update -qq && sudo apt-get install -y -qq xvfb >/dev/null
+          cat > harness/ffplay.js <<'FJS'
+          process.on("unhandledrejection",e=>console.error("unhandled",String(e&&e.message).slice(0,100)));
+          // Plain-page PLAYBACK probe in Firefox (NOT the extension shell: no background, no content script, no offscreen).
+          // Real production shim.js + worker.js + scheduler + AudioContext playback, served over 127.0.0.1 WITHOUT
+          // COOP/COEP headers, so self.crossOriginIsolated=false - the COI state Firefox extension pages are stuck at
+          // (bugzilla 1673477, unimplemented). That makes the ship worker's adaptive gate resolve numThreads=1,
+          // the exact Firefox production condition. SCRATCH/probe only.
+          const puppeteer=require("puppeteer-core"),fs=require('fs'),http=require('http'),path=require('path');
+          const ROOT=process.env.EXT,TAG=process.env.TAG,POLLTMO=+(process.env.POLLTMO||420000),ENDN=+(process.env.ENDN||24);
+          const LONG=(process.env.FIXTURE||'fixture.html').indexOf('long')>=0;
+          const MIME={'.js':'text/javascript','.wasm':'application/wasm','.data':'application/octet-stream','.json':'application/json','.html':'text/html'};
+          const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+          // Observed canonical sentence stream (from run #11 jt/sentOps, engine clause-split included). Asserted in-page.
+          const S_STD=["olives to begin reading.","The market opens at dawn.","Fresh bread and olives and sweet pastries from early morning stalls fill the narrow lanes of the old town before the first tourists arrive.","Rain fell.","Children can join the lantern parade that starts at the harbor every evening during the summer festival and continues along the main street until it reaches the old stone bridge.","Entry is free.","Everyone is welcome and entry to all events is free of charge,","though donations to the local music school are gratefully accepted at the gate and near the information tent."];
+          const S_LONG=S_STD.concat(["The museum opens late.","Guided tours of the old fortress leave every hour from the main square and include a short climb to the tower,","where visitors can see the whole valley and the river below.","Tickets sell fast.","Local fishermen bring their catch to the small harbor market each morning,","and restaurants along the waterfront serve it grilled with lemon and herbs by noon.","Buses run hourly.","A narrow path winds from the lighthouse down to a quiet cove where the water stays calm even in winter,","and swimmers gather there most weekends throughout the year.","Parking is limited."]);
+          const SENTS=LONG?S_LONG:S_STD;
+          const LITE=`(function(){ const g=window; if(g.__ev) return; g.__ev=[]; const push=o=>{o.t=performance.timeOrigin+performance.now(); g.__ev.push(o)}; g.__push=push;
+           g.__contexts=[]; const AC=g.AudioContext; g.AudioContext=function(){const c=new AC(...arguments);g.__contexts.push(c);return c;};g.AudioContext.prototype=AC.prototype; const os=AudioBufferSourceNode.prototype.start; AudioBufferSourceNode.prototype.start=function(){ push({k:'src-start',dur:this.buffer&&this.buffer.duration,rate:this.playbackRate.value}); this.addEventListener('ended',()=>push({k:'src-end'})); return os.apply(this,arguments); };
+           const od=BaseAudioContext.prototype.decodeAudioData; BaseAudioContext.prototype.decodeAudioData=function(){ push({k:'decode-begin'}); const p=od.apply(this,arguments); p.then(()=>push({k:'decode-end'}),()=>{}); return p; };
+          })();`;
+          const DRIVER=`window.__probe=(async()=>{ const out={env:{coi:self.crossOriginIsolated,sab:typeof SharedArrayBuffer,hc:navigator.hardwareConcurrency,ua:navigator.userAgent}};
+           try{
+            out.sentLens=SENTS_PLACEHOLDER.map(s=>s.length);
+            const tp=performance.now();
+            const d=await (await navigator.storage.getDirectory()).getDirectoryHandle('piper',{create:true});
+            for(const n of ['en_US-ljspeech-high.onnx.json','en_US-ljspeech-high.onnx']){ const r=await fetch('https://huggingface.co/rhasspy/piper-voices/resolve/5ec43b186ef915a195d3ddbcfd9916e76c503c3f/en/en_US/ljspeech/high/'+n); if(!r.ok) throw new Error('hf http '+r.status); const fh=await d.getFileHandle(n,{create:true}); const w=await fh.createWritable(); await r.body.pipeTo(w); }
+            out.provMs=Math.round(performance.now()-tp);
+            const synth=window.speechSynthesis; let v=null;
+            for(let i=0;i<100;i++){ v=synth.getVoices().filter(x=>x.piperId==='en_US-ljspeech-high')[0]; if(v) break; await new Promise(r=>setTimeout(r,100)); }
+            if(!v) throw new Error('no piper voice');
+            try{ document.dispatchEvent(new MouseEvent('click',{bubbles:true})); }catch(e){}
+            out.t0abs=performance.timeOrigin+performance.now();
+            for(let i=0;i<SENTS_PLACEHOLDER.length;i++){
+              const u=new SpeechSynthesisUtterance(SENTS_PLACEHOLDER[i]); u.voice=v; u.lang=v.lang;
+              const dn=new Promise(res=>{u.onend=res;u.onerror=res;});
+              synth.speak(u);
+              const ahead=SENTS_PLACEHOLDER.slice(i+1,i+4); if(ahead.length&&typeof synth.prefetchAhead==='function') synth.prefetchAhead(ahead,v);
+              await dn;
+            }
+            out.ok=true;
+           }catch(e){ out.ok=false; out.error=String(e&&e.message||e).slice(0,300); }
+           window.__done=true; return out; })();`;
+          (async()=>{
+           const out={tag:TAG,src:ROOT,fixture:process.env.FIXTURE,long:LONG};
+           const srv=http.createServer((q,r)=>{ let u=decodeURIComponent(q.url.split('?')[0]);
+            if(u==='/'||u==='/fixture.html'){ const fx=fs.readFileSync(__dirname+'/'+(process.env.FIXTURE||'fixture.html'),'utf8');
+              const html=fx.replace('</body>','<scr'+'ipt>'+LITE+'</scr'+'ipt><scr'+'ipt src="/piper/shim.js"></scr'+'ipt><scr'+'ipt>'+DRIVER.replace(/SENTS_PLACEHOLDER/g,JSON.stringify(SENTS))+'</scr'+'ipt></body>');
+              r.setHeader('content-type','text/html'); r.end(html); return; }
+            const fp=path.join(ROOT,u); if(!fp.startsWith(ROOT)||!fs.existsSync(fp)||fs.statSync(fp).isDirectory()){ r.statusCode=404; r.end('nf'); return; }
+            r.setHeader('content-type',MIME[path.extname(fp)]||'application/octet-stream'); fs.createReadStream(fp).pipe(r); });
+           await new Promise(r=>srv.listen(0,'127.0.0.1',r)); const port=srv.address().port;
+           const br=await puppeteer.launch({browser:'firefox',executablePath:process.env.FF,headless:false,protocol:'webDriverBiDi',protocolTimeout:600000,extraPrefsFirefox:{'media.autoplay.default':0,'media.autoplay.blocking_policy':0}});
+           try{
+            const p=await br.newPage(); p.on('pageerror',e=>{(out.pageerrors=out.pageerrors||[]).push(String(e&&e.message||e).slice(0,200))});
+            out.env={cpus:require('os').cpus().length,ua:await br.version()};
+            await p.goto('http://127.0.0.1:'+port+'/fixture.html');
+            const T0=Date.now(); out.t_start=new Date().toISOString();
+            while(Date.now()-T0<POLLTMO){
+             const st=await p.evaluate(()=>({ev:(window.__ev||[]).length,ends:(window.__ev||[]).filter(e=>e.k==='src-end').length,done:!!window.__done,probe:window.__probe?undefined:null})).catch(e=>({evalErr:String(e&&e.message||e).slice(0,120)}));
+             try{const _st=fs.readFileSync('/proc/stat','utf8').split('\n')[0].split(/\s+/).slice(1).map(Number);const _idle=_st[3]+_st[4],_tot=_st.reduce((a,b)=>a+b,0);if(out._prev){(out.cpu=out.cpu||[]).push(Math.round(100*(1-(_idle-out._prev.i)/Math.max(1,_tot-out._prev.t))));}out._prev={i:_idle,t:_tot};}catch(e){}
+             try{const _mm=fs.readFileSync('/proc/meminfo','utf8');(out.memAvailMB=out.memAvailMB||[]).push(Math.round(+_mm.match(/MemAvailable:\s+(\d+)/)[1]/1024));}catch(e){}
+             try{(out.load1=out.load1||[]).push(+require('os').loadavg()[0].toFixed(2));}catch(e){}
+             if(st.ev!==undefined){ if(st.ev!==out._lastEv){out._lastEv=st.ev;out._lastCh=Date.now();}
+               if(st.done||st.ends>=ENDN) break;
+               if(st.ends>=1&&Date.now()-(out._lastCh||T0)>18000) break; }
+             await sleep(1000);
+            }
+            const fin=await p.evaluate(()=>({ev:window.__ev||[],jt:JSON.stringify(window.__jt||[]),dbg:(function(){try{return JSON.stringify({lifecycle:speechSynthesis.__dbg.P.lifecycle,pf:speechSynthesis.__dbg.P.pf,done:speechSynthesis.__dbg.done().keys.length,look:speechSynthesis.lookahead});}catch(e){return null;}})(),probe:(window.__probe&&window.__probe.then)?null:window.__probe}));
+            out.ev=fin.ev; out.jt=fin.jt; out.dbg=fin.dbg;
+            out.probeResult=await p.evaluate(()=>window.__probe);
+            out.coi=out.probeResult&&out.probeResult.env; out.provMs=out.probeResult&&out.probeResult.provMs; if(out.probeResult&&out.probeResult.t0abs) out.t0=out.probeResult.t0abs;
+            out.sentLens=out.probeResult&&out.probeResult.sentLens; if(out.probeResult&&out.probeResult.error) out.err='probe: '+out.probeResult.error;
+           }catch(e){ out.err=out.err||String(e.message); }
+           fs.mkdirSync('./results',{recursive:true}); fs.writeFileSync('./results/RS_'+TAG+'.json',JSON.stringify(out)); console.error('finished',out.err||'ok');
+           try{await br.close();}catch(e){} srv.close(); process.exit(0);
+          })();
+          FJS
+          node --check harness/ffplay.js
       - name: Run sweep (rotating order, per-run CPU/RAM capture)
         env:
           TRIALS: ${{ inputs.trials }}
         run: |
           mkdir -p harness/results
           cd harness
-          ALL=("evt:/tmp/shipevt:fixture.html:8:24" "ship:/tmp/ship:fixture.html:8:24" "longevt:/tmp/shipevt:fixture-long.html:16:30" "longship:/tmp/ship:fixture-long.html:16:30")
+          ALL=("ffevt:/tmp/shipevt:fixture.html:8:24" "ffship:/tmp/ship:fixture.html:8:24" "longffevt:/tmp/shipevt:fixture-long.html:16:30" "longffship:/tmp/ship:fixture-long.html:16:30")
           for i in $(seq 1 $TRIALS); do
             for k in 0 1 2 3; do
               spec=${ALL[$(( (k + i - 1) % 4 ))]}
               IFS=: read tag ext fx nsent endn <<<"$spec"
-              PT=420000; [ "$nsent" = "16" ] && PT=280000
-              env EXT=$ext TAG=${tag}_$i FIXTURE=$fx NSENT=$nsent ENDN=$endn POLLTMO=$PT timeout 420 xvfb-run -a node rd-ci.js > results/log_${tag}_$i.txt 2>&1 || echo "run ${tag}_$i exit $?"
+              PT=420000
+              env EXT=$ext TAG=${tag}_$i FIXTURE=$fx NSENT=$nsent ENDN=$endn POLLTMO=$PT FF=$FF timeout 540 xvfb-run -a node ffplay.js > results/log_${tag}_$i.txt 2>&1 || echo "run ${tag}_$i exit $?"
             done
           done
       - name: Summarize (no audio, hashes or user data are stored or uploaded)
