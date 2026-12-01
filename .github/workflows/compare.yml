@@ -1,10 +1,10 @@
-name: thread-count and look-ahead sweep
+name: cpu-ram capture, longer fixture, and browser check
 on:
   workflow_dispatch:
     inputs:
       trials:
         description: "trials per tree"
-        default: "3"
+        default: "2"
 permissions:
   contents: read
 jobs:
@@ -30,29 +30,34 @@ jobs:
           cp -r /tmp/bundle/overlay-d56/. /tmp/d56ext/
           mkdir -p harness && cp -r /tmp/bundle/harness/. harness/
           for N in 3 4; do cp -r /tmp/d56ext /tmp/d56t$N; sed -i "s/self.crossOriginIsolated ? 2 : 1/self.crossOriginIsolated ? $N : 1/" /tmp/d56t$N/piper/worker.js; grep -c "crossOriginIsolated ? $N : 1" /tmp/d56t$N/piper/worker.js; done
-          cp -r /tmp/d56ext /tmp/d56la1; sed -i 's/var LOOKAHEAD = 3,/var LOOKAHEAD = 1,/' /tmp/d56la1/piper/shim.js; grep -c "var LOOKAHEAD = 1," /tmp/d56la1/piper/shim.js
           ls /tmp/d38ext /tmp/d56ext | head -30
           node harness/busy.js
           sha256sum /tmp/d38ext/piper/shim.js /tmp/d56ext/piper/shim.js /tmp/d38ext/piper/worker.js /tmp/d56ext/piper/worker.js
-      - name: Install puppeteer-core and Chrome for Testing
+      - name: Install puppeteer-core and browsers
         run: |
           cd harness && npm init -y >/dev/null && npm i puppeteer-core@25.18.1 >/dev/null
           CH=$(npx --yes @puppeteer/browsers install chrome@stable --path $HOME/cft | tail -1 | awk '{print $2}')
           echo "CHROME=$CH" >> $GITHUB_ENV; echo "$CH"
+          FF=$(npx --yes @puppeteer/browsers install firefox@stable --path $HOME/cft | tail -1 | awk '{print $2}')
+          echo "FF=$FF" >> $GITHUB_ENV; echo "$FF"
           sudo apt-get update -qq && sudo apt-get install -y -qq xvfb >/dev/null
-      - name: Run sweep (rotating order)
+          sudo apt-get install -y -qq libgtk-3-0 libdbus-glib-1-2 libxt6 libx11-xcb1 >/dev/null || true
+      - name: Run sweep (rotating order, per-run CPU/RAM capture)
         env:
           TRIALS: ${{ inputs.trials }}
         run: |
           mkdir -p harness/results
           cd harness
-          ALL=("single:/tmp/d38ext" "t2:/tmp/d56ext" "t3:/tmp/d56t3" "t4:/tmp/d56t4" "t2la1:/tmp/d56la1")
+          ALL=("single:/tmp/d38ext:fixture.html:8:8" "t2:/tmp/d56ext:fixture.html:8:8" "t3:/tmp/d56t3:fixture.html:8:8" "t4:/tmp/d56t4:fixture.html:8:8" "longt2:/tmp/d56ext:fixture-long.html:16:14" "longt4:/tmp/d56t4:fixture-long.html:16:14")
           for i in $(seq 1 $TRIALS); do
-            for k in 0 1 2 3 4; do
-              spec=${ALL[$(( (k + i - 1) % 5 ))]}
-              IFS=: read tag ext <<<"$spec"
-              EXT=$ext TAG=${tag}_$i NSENT=8 ENDN=8 timeout 420 xvfb-run -a node rd-ci.js > results/log_${tag}_$i.txt 2>&1 || echo "run ${tag}_$i exit $?"
+            for k in 0 1 2 3 4 5; do
+              spec=${ALL[$(( (k + i - 1) % 6 ))]}
+              IFS=: read tag ext fx nsent endn <<<"$spec"
+              PT=420000; [ "$nsent" = "16" ] && PT=280000
+              env EXT=$ext TAG=${tag}_$i FIXTURE=$fx NSENT=$nsent ENDN=$endn POLLTMO=$PT timeout 420 xvfb-run -a node rd-ci.js > results/log_${tag}_$i.txt 2>&1 || echo "run ${tag}_$i exit $?"
             done
           done
+      - name: Plain-page worker check (Chromium vs Firefox; not the extension context)
+        run: cd harness && PIPER_DIR=/tmp/d56ext/piper CHROME=$CHROME FF=$FF timeout 900 node ff-ci.js || echo "ff-ci exit $?"
       - name: Summarize (no audio, hashes or user data are stored or uploaded)
         run: cd harness && node summarize.js
