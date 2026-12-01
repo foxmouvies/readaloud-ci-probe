@@ -1,4 +1,4 @@
-name: dev cycle 2 recursive split + space-fallback + instrumentation (scratch, no product change)
+name: dev cycle 3 job-timeline instrumentation + full-capture fix (scratch, no product change)
 on:
   workflow_dispatch:
     inputs:
@@ -29,7 +29,7 @@ jobs:
           cp -r /tmp/bundle/overlay-d38/. /tmp/d56ext/
           cp -r /tmp/bundle/overlay-d56/. /tmp/d56ext/
           mkdir -p harness && cp -r /tmp/bundle/harness/. harness/
-          for t in d56multi d56fb; do cp -r /tmp/d56ext /tmp/$t; done
+          for t in d56evt d56fbevt; do cp -r /tmp/d56ext /tmp/$t; done
           cat > /tmp/patch7.js <<'NJS'
           const fs = require('fs');
           function buildFn(withFallback) {
@@ -84,13 +84,48 @@ jobs:
           else throw new Error('mode');
           console.log('patched ok');
           NJS
-          node /tmp/patch7.js shim /tmp/d56multi/piper/shim.js multi
-          node /tmp/patch7.js shim /tmp/d56fb/piper/shim.js fb
+          node /tmp/patch7.js shim /tmp/d56fbevt/piper/shim.js fb
           node /tmp/patch7.js harness harness/rd-ci.js harness/summarize.js
-          node --check /tmp/d56multi/piper/shim.js && node --check /tmp/d56fb/piper/shim.js && node --check harness/rd-ci.js && node --check harness/summarize.js
+          cat > /tmp/patch8.js <<'NJS8'
+          const fs = require('fs');
+          function rep(s, a, b, name) { if (s.split(a).length !== 2) throw new Error('anchor not unique: ' + name); return s.split(a).join(b); }
+          function patchShimEvents(path) {
+            let s = fs.readFileSync(path, 'utf8');
+            s = rep(s, 'P.pf.maxWaiting = Math.max(P.pf.maxWaiting || 0, waiting.length); pump();',
+              '(window.__jt=window.__jt||[]).push([Date.now(),"q",job.text.length,job.prefetch?1:0]); P.pf.maxWaiting = Math.max(P.pf.maxWaiting || 0, waiting.length); pump();', 'enqueue');
+            s = rep(s, 'gateId(job.id).then(function () { if (myEpoch !== epoch) throw new Error("stale"); return wpredict(job.id, job.text); })',
+              'gateId(job.id).then(function () { if (myEpoch !== epoch) throw new Error("stale"); (window.__jt=window.__jt||[]).push([Date.now(),"s",job.text.length,job.prefetch?1:0]); return wpredict(job.id, job.text); })', 'start');
+            s = rep(s, 'doneAdd(job.key, r, job.parentKey); return r;',
+              '(window.__jt=window.__jt||[]).push([Date.now(),"d",job.text.length,job.prefetch?1:0]); doneAdd(job.key, r, job.parentKey); return r;', 'done');
+            fs.writeFileSync(path, s);
+          }
+          function patchHarness(rdPath, sumPath) {
+            let r = fs.readFileSync(rdPath, 'utf8');
+            r = rep(r, "out.jobs2=await evalHost('JSON.stringify(window.__jobs||{})').catch(e=>'ERR');",
+              "out.jobs2=await evalHost('JSON.stringify(window.__jobs||{})').catch(e=>'ERR'); out.jt=await evalHost('JSON.stringify(window.__jt||[])').catch(e=>'ERR');", 'jt capture');
+            r = rep(r, "if(ev.filter(e=>e.k==='src-end').length>=+(process.env.ENDN||N)) break; await sleep(1000);",
+              "const _ends=ev.filter(e=>e.k==='src-end').length; if(ev.length!==out._lastTot){out._lastTot=ev.length;out._lastCh=Date.now();} if(_ends>=+(process.env.ENDN||N)) break; if(_ends>=1 && Date.now()-(out._lastCh||T0)>18000) break; await sleep(1000);", 'idle exit');
+            fs.writeFileSync(rdPath, r);
+            let u = fs.readFileSync(sumPath, 'utf8');
+            const b = "const fs=require('fs');";
+            if (u.indexOf(b) !== 0) throw new Error('sum head anchor');
+            u = b + "\nfunction parseJt(s,t0){try{const a=JSON.parse(s||'[]')||[];const b=t0||((a[0]&&a[0][0])||0);return a.slice(0,90).map(x=>[Math.round(x[0]-b),x[1],x[2],x[3]]);}catch(e){return null;}}" + u.slice(b.length);
+            u = rep(u, ',pageerrors:o.pageerrors||null,', ',pageerrors:o.pageerrors||null,jt:parseJt(o.jt,o.t0),dbg:o.dbg||null,', 'sum jt');
+            fs.writeFileSync(sumPath, u);
+          }
+          const mode = process.argv[2];
+          if (mode === 'shim') patchShimEvents(process.argv[3]);
+          else if (mode === 'harness') patchHarness(process.argv[3], process.argv[4]);
+          else throw new Error('mode');
+          console.log('patched8 ok');
+          NJS8
+          node /tmp/patch8.js shim /tmp/d56evt/piper/shim.js
+          node /tmp/patch8.js shim /tmp/d56fbevt/piper/shim.js
+          node /tmp/patch8.js harness harness/rd-ci.js harness/summarize.js
+          node --check /tmp/d56evt/piper/shim.js && node --check /tmp/d56fbevt/piper/shim.js && node --check harness/rd-ci.js && node --check harness/summarize.js
           ls /tmp/d56ext | head -10
           node harness/busy.js
-          sha256sum /tmp/d56ext/piper/shim.js /tmp/d56multi/piper/shim.js /tmp/d56fb/piper/shim.js harness/rd-ci.js harness/summarize.js
+          sha256sum /tmp/d56ext/piper/shim.js /tmp/d56evt/piper/shim.js /tmp/d56fbevt/piper/shim.js harness/rd-ci.js harness/summarize.js
       - name: Install puppeteer-core and Chrome for Testing
         run: |
           cd harness && npm init -y >/dev/null && npm i puppeteer-core@25.18.1 >/dev/null
@@ -103,10 +138,10 @@ jobs:
         run: |
           mkdir -p harness/results
           cd harness
-          ALL=("t2:/tmp/d56ext:fixture.html:8:8" "multi:/tmp/d56multi:fixture.html:8:8" "fb:/tmp/d56fb:fixture.html:8:8" "longt2:/tmp/d56ext:fixture-long.html:16:14" "longmulti:/tmp/d56multi:fixture-long.html:16:14" "longfb:/tmp/d56fb:fixture-long.html:16:14")
+          ALL=("evt:/tmp/d56evt:fixture.html:8:24" "fbevt:/tmp/d56fbevt:fixture.html:8:24" "longevt:/tmp/d56evt:fixture-long.html:16:30" "longfbevt:/tmp/d56fbevt:fixture-long.html:16:30")
           for i in $(seq 1 $TRIALS); do
-            for k in 0 1 2 3 4 5; do
-              spec=${ALL[$(( (k + i - 1) % 6 ))]}
+            for k in 0 1 2 3; do
+              spec=${ALL[$(( (k + i - 1) % 4 ))]}
               IFS=: read tag ext fx nsent endn <<<"$spec"
               PT=420000; [ "$nsent" = "16" ] && PT=280000
               env EXT=$ext TAG=${tag}_$i FIXTURE=$fx NSENT=$nsent ENDN=$endn POLLTMO=$PT timeout 420 xvfb-run -a node rd-ci.js > results/log_${tag}_$i.txt 2>&1 || echo "run ${tag}_$i exit $?"
