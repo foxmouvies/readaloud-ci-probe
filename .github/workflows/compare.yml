@@ -1,4 +1,4 @@
-name: dev cycle 7 firefox shipping-config verification (plain page, no COI = Firefox extension reality; scratch, no product change)
+name: dev cycle 7b firefox ship-config verification (harness env-surface + idle-exit fix; scratch, no product change)
 on:
   workflow_dispatch:
     inputs:
@@ -156,7 +156,7 @@ jobs:
            g.__contexts=[]; const AC=g.AudioContext; g.AudioContext=function(){const c=new AC(...arguments);g.__contexts.push(c);return c;};g.AudioContext.prototype=AC.prototype; const os=AudioBufferSourceNode.prototype.start; AudioBufferSourceNode.prototype.start=function(){ push({k:'src-start',dur:this.buffer&&this.buffer.duration,rate:this.playbackRate.value}); this.addEventListener('ended',()=>push({k:'src-end'})); return os.apply(this,arguments); };
            const od=BaseAudioContext.prototype.decodeAudioData; BaseAudioContext.prototype.decodeAudioData=function(){ push({k:'decode-begin'}); const p=od.apply(this,arguments); p.then(()=>push({k:'decode-end'}),()=>{}); return p; };
           })();`;
-          const DRIVER=`window.__probe=(async()=>{ const out={env:{coi:self.crossOriginIsolated,sab:typeof SharedArrayBuffer,hc:navigator.hardwareConcurrency,ua:navigator.userAgent}};
+          const DRIVER=`window.__env={coi:self.crossOriginIsolated,sab:typeof SharedArrayBuffer,hc:navigator.hardwareConcurrency,ua:navigator.userAgent}; window.__probe=(async()=>{ const out={env:window.__env};
            try{
             out.sentLens=SENTS_PLACEHOLDER.map(s=>s.length);
             const tp=performance.now();
@@ -200,17 +200,18 @@ jobs:
              try{(out.load1=out.load1||[]).push(+require('os').loadavg()[0].toFixed(2));}catch(e){}
              if(st.ev!==undefined){ if(st.ev!==out._lastEv){out._lastEv=st.ev;out._lastCh=Date.now();}
                if(st.done||st.ends>=ENDN) break;
-               if(st.ends>=1&&Date.now()-(out._lastCh||T0)>18000) break; }
+               if(out._lastEv>0&&Date.now()-out._lastCh>25000) break; }
              await sleep(1000);
             }
             const fin=await p.evaluate(()=>({ev:window.__ev||[],jt:JSON.stringify(window.__jt||[]),dbg:(function(){try{return JSON.stringify({lifecycle:speechSynthesis.__dbg.P.lifecycle,pf:speechSynthesis.__dbg.P.pf,done:speechSynthesis.__dbg.done().keys.length,look:speechSynthesis.lookahead});}catch(e){return null;}})(),probe:(window.__probe&&window.__probe.then)?null:window.__probe}));
             out.ev=fin.ev; out.jt=fin.jt; out.dbg=fin.dbg;
-            out.probeResult=await p.evaluate(()=>window.__probe);
-            out.coi=out.probeResult&&out.probeResult.env; out.provMs=out.probeResult&&out.probeResult.provMs; if(out.probeResult&&out.probeResult.t0abs) out.t0=out.probeResult.t0abs;
+            out.coi=await p.evaluate(()=>window.__env||null).catch(()=>null);
+            out.probeResult=await Promise.race([p.evaluate(()=>window.__probe),sleep(8000).then(()=>null)]);
+            out.provMs=out.probeResult&&out.probeResult.provMs; if(out.probeResult&&out.probeResult.t0abs) out.t0=out.probeResult.t0abs;
             out.sentLens=out.probeResult&&out.probeResult.sentLens; if(out.probeResult&&out.probeResult.error) out.err='probe: '+out.probeResult.error;
            }catch(e){ out.err=out.err||String(e.message); }
            fs.mkdirSync('./results',{recursive:true}); fs.writeFileSync('./results/RS_'+TAG+'.json',JSON.stringify(out)); console.error('finished',out.err||'ok');
-           try{await br.close();}catch(e){} srv.close(); process.exit(0);
+           try{await Promise.race([br.close(),sleep(5000)]);}catch(e){} try{srv.closeAllConnections&&srv.closeAllConnections();}catch(e){} try{srv.close();}catch(e){} process.exit(0);
           })();
           FJS
           node --check ffplay.js
@@ -225,9 +226,11 @@ jobs:
             for k in 0 1 2 3; do
               spec=${ALL[$(( (k + i - 1) % 4 ))]}
               IFS=: read tag ext fx nsent endn <<<"$spec"
-              PT=420000
-              env EXT=$ext TAG=${tag}_$i FIXTURE=$fx NSENT=$nsent ENDN=$endn POLLTMO=$PT FF=$FF timeout 540 xvfb-run -a node ffplay.js > results/log_${tag}_$i.txt 2>&1 || echo "run ${tag}_$i exit $?"
+              PT=120000
+              env EXT=$ext TAG=${tag}_$i FIXTURE=$fx NSENT=$nsent ENDN=$endn POLLTMO=$PT FF=$FF timeout 240 xvfb-run -a node ffplay.js > results/log_${tag}_$i.txt 2>&1 || echo "run ${tag}_$i exit $?"
             done
           done
       - name: Summarize (no audio, hashes or user data are stored or uploaded)
-        run: cd harness && node summarize.js
+        run: |
+          cd harness && node summarize.js
+          node -e 'const fs=require("fs");for(const f of fs.readdirSync("results").filter(x=>x.startsWith("RS_")).sort())try{const o=JSON.parse(fs.readFileSync("results/"+f));console.log(JSON.stringify({run:f,coi:o.coi,ua:o.ua,provMs:o.provMs}))}catch(e){console.log(f,"unreadable")}' 
