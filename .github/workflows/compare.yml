@@ -1,4 +1,4 @@
-name: dev cycle 7b firefox ship-config verification (harness env-surface + idle-exit fix; scratch, no product change)
+name: dev cycle 8 firefox full-fixture synth walls (batched feeding around frozen playback cursor; scratch, no product change)
 on:
   workflow_dispatch:
     inputs:
@@ -158,21 +158,22 @@ jobs:
           })();`;
           const DRIVER=`window.__env={coi:self.crossOriginIsolated,sab:typeof SharedArrayBuffer,hc:navigator.hardwareConcurrency,ua:navigator.userAgent}; window.__probe=(async()=>{ const out={env:window.__env};
            try{
-            out.sentLens=SENTS_PLACEHOLDER.map(s=>s.length);
+            const BATCH=+(new URLSearchParams(location.search).get('batch')||0); window.__batch=BATCH;
+            const QUEUE=SENTS_PLACEHOLDER.slice(BATCH*4,BATCH*4+4); out.batch=BATCH; out.sentLens=QUEUE.map(s=>s.length);
             const tp=performance.now();
             const d=await (await navigator.storage.getDirectory()).getDirectoryHandle('piper',{create:true});
-            for(const n of ['en_US-ljspeech-high.onnx.json','en_US-ljspeech-high.onnx']){ const r=await fetch('https://huggingface.co/rhasspy/piper-voices/resolve/5ec43b186ef915a195d3ddbcfd9916e76c503c3f/en/en_US/ljspeech/high/'+n); if(!r.ok) throw new Error('hf http '+r.status); const fh=await d.getFileHandle(n,{create:true}); const w=await fh.createWritable(); await r.body.pipeTo(w); }
-            out.provMs=Math.round(performance.now()-tp);
+            for(const n of ['en_US-ljspeech-high.onnx.json','en_US-ljspeech-high.onnx']){ let have=false; try{ await d.getFileHandle(n); have=true; }catch(e){} if(!have){ const r=await fetch('https://huggingface.co/rhasspy/piper-voices/resolve/5ec43b186ef915a195d3ddbcfd9916e76c503c3f/en/en_US/ljspeech/high/'+n); if(!r.ok) throw new Error('hf http '+r.status); const fh=await d.getFileHandle(n,{create:true}); const w=await fh.createWritable(); await r.body.pipeTo(w); } }
+            out.provMs=Math.round(performance.now()-tp); window.__provMs=out.provMs;
             const synth=window.speechSynthesis; let v=null;
             for(let i=0;i<100;i++){ v=synth.getVoices().filter(x=>x.piperId==='en_US-ljspeech-high')[0]; if(v) break; await new Promise(r=>setTimeout(r,100)); }
             if(!v) throw new Error('no piper voice');
             try{ document.dispatchEvent(new MouseEvent('click',{bubbles:true})); }catch(e){}
             out.t0abs=performance.timeOrigin+performance.now();
-            for(let i=0;i<SENTS_PLACEHOLDER.length;i++){
-              const u=new SpeechSynthesisUtterance(SENTS_PLACEHOLDER[i]); u.voice=v; u.lang=v.lang;
+            for(let i=0;i<QUEUE.length;i++){
+              const u=new SpeechSynthesisUtterance(QUEUE[i]); u.voice=v; u.lang=v.lang;
               const dn=new Promise(res=>{u.onend=res;u.onerror=res;});
               synth.speak(u);
-              const ahead=SENTS_PLACEHOLDER.slice(i+1,i+4); if(ahead.length&&typeof synth.prefetchAhead==='function') synth.prefetchAhead(ahead,v);
+              const ahead=QUEUE.slice(i+1,i+4); if(ahead.length&&typeof synth.prefetchAhead==='function') synth.prefetchAhead(ahead,v);
               await dn;
             }
             out.ok=true;
@@ -191,24 +192,27 @@ jobs:
            try{
             const p=await br.newPage(); p.on('pageerror',e=>{(out.pageerrors=out.pageerrors||[]).push(String(e&&e.message||e).slice(0,200))});
             out.env={cpus:require('os').cpus().length,ua:await br.version()};
-            await p.goto('http://127.0.0.1:'+port+'/fixture.html');
-            const T0=Date.now(); out.t_start=new Date().toISOString();
-            while(Date.now()-T0<POLLTMO){
-             const st=await p.evaluate(()=>({ev:(window.__ev||[]).length,ends:(window.__ev||[]).filter(e=>e.k==='src-end').length,done:!!window.__done,probe:window.__probe?undefined:null})).catch(e=>({evalErr:String(e&&e.message||e).slice(0,120)}));
-             try{const _st=fs.readFileSync('/proc/stat','utf8').split('\n')[0].split(/\s+/).slice(1).map(Number);const _idle=_st[3]+_st[4],_tot=_st.reduce((a,b)=>a+b,0);if(out._prev){(out.cpu=out.cpu||[]).push(Math.round(100*(1-(_idle-out._prev.i)/Math.max(1,_tot-out._prev.t))));}out._prev={i:_idle,t:_tot};}catch(e){}
-             try{const _mm=fs.readFileSync('/proc/meminfo','utf8');(out.memAvailMB=out.memAvailMB||[]).push(Math.round(+_mm.match(/MemAvailable:\s+(\d+)/)[1]/1024));}catch(e){}
-             try{(out.load1=out.load1||[]).push(+require('os').loadavg()[0].toFixed(2));}catch(e){}
-             if(st.ev!==undefined){ if(st.ev!==out._lastEv){out._lastEv=st.ev;out._lastCh=Date.now();}
-               if(st.done||st.ends>=ENDN) break;
-               if(out._lastEv>0&&Date.now()-out._lastCh>25000) break; }
-             await sleep(1000);
+            const NB=Math.ceil(SENTS.length/4); out.batches=[];
+            for(let b=0;b<NB;b++){
+             await p.goto('http://127.0.0.1:'+port+'/fixture.html?batch='+b);
+             const T0=Date.now(); if(b===0) out.t_start=new Date().toISOString();
+             let lastEv=-1,lastCh=Date.now();
+             while(Date.now()-T0<POLLTMO){
+              const st=await p.evaluate(()=>({ev:(window.__ev||[]).length,done:!!window.__done})).catch(e=>({evalErr:String(e&&e.message||e).slice(0,120)}));
+              try{const _st=fs.readFileSync('/proc/stat','utf8').split('\n')[0].split(/\s+/).slice(1).map(Number);const _idle=_st[3]+_st[4],_tot=_st.reduce((a,b)=>a+b,0);if(out._prev){(out.cpu=out.cpu||[]).push(Math.round(100*(1-(_idle-out._prev.i)/Math.max(1,_tot-out._prev.t))));}out._prev={i:_idle,t:_tot};}catch(e){}
+              try{const _mm=fs.readFileSync('/proc/meminfo','utf8');(out.memAvailMB=out.memAvailMB||[]).push(Math.round(+_mm.match(/MemAvailable:\s+(\d+)/)[1]/1024));}catch(e){}
+              try{(out.load1=out.load1||[]).push(+require('os').loadavg()[0].toFixed(2));}catch(e){}
+              if(st.ev!==undefined){ if(st.ev!==lastEv){lastEv=st.ev;lastCh=Date.now();}
+                if(st.done) break;
+                if(lastEv>0&&Date.now()-lastCh>25000) break; }
+              await sleep(1000);
+             }
+             const fin=await p.evaluate(()=>({batch:window.__batch,provMs:window.__provMs||null,ev:window.__ev||[],jt:JSON.stringify(window.__jt||[]),dbg:(function(){try{return JSON.stringify({lifecycle:speechSynthesis.__dbg.P.lifecycle,pf:speechSynthesis.__dbg.P.pf,done:speechSynthesis.__dbg.done().keys.length,look:speechSynthesis.lookahead});}catch(e){return null;}})()})).catch(e=>null);
+             if(fin) out.batches.push(fin);
+             if(b===0){ out.coi=await p.evaluate(()=>window.__env||null).catch(()=>null); }
             }
-            const fin=await p.evaluate(()=>({ev:window.__ev||[],jt:JSON.stringify(window.__jt||[]),dbg:(function(){try{return JSON.stringify({lifecycle:speechSynthesis.__dbg.P.lifecycle,pf:speechSynthesis.__dbg.P.pf,done:speechSynthesis.__dbg.done().keys.length,look:speechSynthesis.lookahead});}catch(e){return null;}})(),probe:(window.__probe&&window.__probe.then)?null:window.__probe}));
-            out.ev=fin.ev; out.jt=fin.jt; out.dbg=fin.dbg;
-            out.coi=await p.evaluate(()=>window.__env||null).catch(()=>null);
-            out.probeResult=await Promise.race([p.evaluate(()=>window.__probe),sleep(8000).then(()=>null)]);
-            out.provMs=out.probeResult&&out.probeResult.provMs; if(out.probeResult&&out.probeResult.t0abs) out.t0=out.probeResult.t0abs;
-            out.sentLens=out.probeResult&&out.probeResult.sentLens; if(out.probeResult&&out.probeResult.error) out.err='probe: '+out.probeResult.error;
+            const b0=out.batches[0]||{};
+            out.ev=b0.ev; out.jt=b0.jt; out.dbg=b0.dbg; out.provMs=b0.provMs;
            }catch(e){ out.err=out.err||String(e.message); }
            fs.mkdirSync('./results',{recursive:true}); fs.writeFileSync('./results/RS_'+TAG+'.json',JSON.stringify(out)); console.error('finished',out.err||'ok');
            try{await Promise.race([br.close(),sleep(5000)]);}catch(e){} try{srv.closeAllConnections&&srv.closeAllConnections();}catch(e){} try{srv.close();}catch(e){} process.exit(0);
@@ -226,11 +230,11 @@ jobs:
             for k in 0 1 2 3; do
               spec=${ALL[$(( (k + i - 1) % 4 ))]}
               IFS=: read tag ext fx nsent endn <<<"$spec"
-              PT=120000
-              env EXT=$ext TAG=${tag}_$i FIXTURE=$fx NSENT=$nsent ENDN=$endn POLLTMO=$PT FF=$FF timeout 240 xvfb-run -a node ffplay.js > results/log_${tag}_$i.txt 2>&1 || echo "run ${tag}_$i exit $?"
+              PT=150000
+              env EXT=$ext TAG=${tag}_$i FIXTURE=$fx NSENT=$nsent ENDN=$endn POLLTMO=$PT FF=$FF timeout 540 xvfb-run -a node ffplay.js > results/log_${tag}_$i.txt 2>&1 || echo "run ${tag}_$i exit $?"
             done
           done
       - name: Summarize (no audio, hashes or user data are stored or uploaded)
         run: |
           cd harness && node summarize.js
-          node -e 'const fs=require("fs");for(const f of fs.readdirSync("results").filter(x=>x.startsWith("RS_")).sort())try{const o=JSON.parse(fs.readFileSync("results/"+f));console.log(JSON.stringify({run:f,coi:o.coi,ua:o.ua,provMs:o.provMs}))}catch(e){console.log(f,"unreadable")}' 
+          node -e 'const fs=require("fs");for(const f of fs.readdirSync("results").filter(x=>x.startsWith("RS_")).sort())try{const o=JSON.parse(fs.readFileSync("results/"+f));const bb=(o.batches||[]).map(b=>{const j=JSON.parse(b.jt||"[]");const sq=j.filter(x=>x[1]==="s"),dq=j.filter(x=>x[1]==="d");return {batch:b.batch,provMs:b.provMs,walls:sq.map((a,i)=>dq[i]?[a[2],dq[i][0]-a[0]]:null)}});console.log(JSON.stringify({run:f,coi:o.coi,ua:o.ua,bb}))}catch(e){console.log(f,"unreadable",String(e&&e.message).slice(0,80))}'
