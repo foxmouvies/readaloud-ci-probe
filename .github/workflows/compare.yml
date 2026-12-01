@@ -1,4 +1,4 @@
-name: dev cycle 4 finer split target A-B (scratch, no product change)
+name: dev cycle 5 threads-plus-fine-split combined A-B (scratch, no product change)
 on:
   workflow_dispatch:
     inputs:
@@ -29,7 +29,7 @@ jobs:
           cp -r /tmp/bundle/overlay-d38/. /tmp/d56ext/
           cp -r /tmp/bundle/overlay-d56/. /tmp/d56ext/
           mkdir -p harness && cp -r /tmp/bundle/harness/. harness/
-          for t in d56evt d56fbevt d56fb40; do cp -r /tmp/d56ext /tmp/$t; done
+          for t in d56evt d56fb40 d56t4 d56t4fb40; do cp -r /tmp/d56ext /tmp/$t; done
           cat > /tmp/patch7.js <<'NJS'
           const fs = require('fs');
           function buildFn(withFallback) {
@@ -84,10 +84,12 @@ jobs:
           else throw new Error('mode');
           console.log('patched ok');
           NJS
-          node /tmp/patch7.js shim /tmp/d56fbevt/piper/shim.js fb
           node /tmp/patch7.js shim /tmp/d56fb40/piper/shim.js fb
-          sed -i 's/PART_TARGET = 60/PART_TARGET = 40/' /tmp/d56fb40/piper/shim.js
-          grep -c 'PART_TARGET = 40' /tmp/d56fb40/piper/shim.js
+          node /tmp/patch7.js shim /tmp/d56t4fb40/piper/shim.js fb
+          sed -i 's/PART_TARGET = 60/PART_TARGET = 40/' /tmp/d56fb40/piper/shim.js /tmp/d56t4fb40/piper/shim.js
+          grep -c 'PART_TARGET = 40' /tmp/d56fb40/piper/shim.js /tmp/d56t4fb40/piper/shim.js
+          sed -i 's/self.crossOriginIsolated ? 2 : 1/self.crossOriginIsolated ? 4 : 1/' /tmp/d56t4/piper/worker.js /tmp/d56t4fb40/piper/worker.js
+          grep -c 'crossOriginIsolated ? 4 : 1' /tmp/d56t4/piper/worker.js /tmp/d56t4fb40/piper/worker.js
           node /tmp/patch7.js harness harness/rd-ci.js harness/summarize.js
           cat > /tmp/patch8.js <<'NJS8'
           const fs = require('fs');
@@ -123,13 +125,14 @@ jobs:
           console.log('patched8 ok');
           NJS8
           node /tmp/patch8.js shim /tmp/d56evt/piper/shim.js
-          node /tmp/patch8.js shim /tmp/d56fbevt/piper/shim.js
           node /tmp/patch8.js shim /tmp/d56fb40/piper/shim.js
+          node /tmp/patch8.js shim /tmp/d56t4/piper/shim.js
+          node /tmp/patch8.js shim /tmp/d56t4fb40/piper/shim.js
           node /tmp/patch8.js harness harness/rd-ci.js harness/summarize.js
-          node --check /tmp/d56evt/piper/shim.js && node --check /tmp/d56fbevt/piper/shim.js && node --check /tmp/d56fb40/piper/shim.js && node --check harness/rd-ci.js && node --check harness/summarize.js
+          node --check /tmp/d56evt/piper/shim.js && node --check /tmp/d56fb40/piper/shim.js && node --check /tmp/d56t4/piper/shim.js && node --check /tmp/d56t4fb40/piper/shim.js && node --check harness/rd-ci.js && node --check harness/summarize.js
           ls /tmp/d56ext | head -10
           node harness/busy.js
-          sha256sum /tmp/d56ext/piper/shim.js /tmp/d56evt/piper/shim.js /tmp/d56fbevt/piper/shim.js /tmp/d56fb40/piper/shim.js harness/rd-ci.js harness/summarize.js
+          sha256sum /tmp/d56evt/piper/shim.js /tmp/d56fb40/piper/shim.js /tmp/d56t4/piper/shim.js /tmp/d56t4fb40/piper/shim.js /tmp/d56t4/piper/worker.js /tmp/d56t4fb40/piper/worker.js harness/rd-ci.js harness/summarize.js
       - name: Install puppeteer-core and Chrome for Testing
         run: |
           cd harness && npm init -y >/dev/null && npm i puppeteer-core@25.18.1 >/dev/null
@@ -142,10 +145,10 @@ jobs:
         run: |
           mkdir -p harness/results
           cd harness
-          ALL=("evt:/tmp/d56evt:fixture.html:8:24" "fbevt:/tmp/d56fbevt:fixture.html:8:24" "fb40:/tmp/d56fb40:fixture.html:8:24" "longevt:/tmp/d56evt:fixture-long.html:16:30" "longfbevt:/tmp/d56fbevt:fixture-long.html:16:30" "longfb40:/tmp/d56fb40:fixture-long.html:16:30")
+          ALL=("evt:/tmp/d56evt:fixture.html:8:24" "fb40:/tmp/d56fb40:fixture.html:8:24" "t4:/tmp/d56t4:fixture.html:8:24" "t4fb40:/tmp/d56t4fb40:fixture.html:8:24" "longevt:/tmp/d56evt:fixture-long.html:16:30" "longfb40:/tmp/d56fb40:fixture-long.html:16:30" "longt4:/tmp/d56t4:fixture-long.html:16:30" "longt4fb40:/tmp/d56t4fb40:fixture-long.html:16:30")
           for i in $(seq 1 $TRIALS); do
-            for k in 0 1 2 3 4 5; do
-              spec=${ALL[$(( (k + i - 1) % 6 ))]}
+            for k in 0 1 2 3 4 5 6 7; do
+              spec=${ALL[$(( (k + i - 1) % 8 ))]}
               IFS=: read tag ext fx nsent endn <<<"$spec"
               PT=420000; [ "$nsent" = "16" ] && PT=280000
               env EXT=$ext TAG=${tag}_$i FIXTURE=$fx NSENT=$nsent ENDN=$endn POLLTMO=$PT timeout 420 xvfb-run -a node rd-ci.js > results/log_${tag}_$i.txt 2>&1 || echo "run ${tag}_$i exit $?"
