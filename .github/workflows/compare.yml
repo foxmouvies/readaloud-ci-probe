@@ -19,7 +19,6 @@ jobs:
       - name: Environment
         run: |
           nproc; lscpu | head -20; free -m
-          node harness/busy.js
       - name: Build trees (public base commit + overlays)
         run: |
           git clone -q https://github.com/foxmouvies/Read-Aloud /tmp/ra
@@ -31,6 +30,7 @@ jobs:
           cp -r /tmp/bundle/overlay-d56/. /tmp/d56ext/
           mkdir -p harness && cp -r /tmp/bundle/harness/. harness/
           ls /tmp/d38ext /tmp/d56ext | head -30
+          node harness/busy.js
           sha256sum /tmp/d38ext/piper/shim.js /tmp/d56ext/piper/shim.js /tmp/d38ext/piper/worker.js /tmp/d56ext/piper/worker.js
       - name: Install puppeteer-core and Chrome for Testing
         run: |
