@@ -1,4 +1,4 @@
-name: sweep repeat and firefox pthread counters
+name: clause-split threshold A-B (scratch, no product change)
 on:
   workflow_dispatch:
     inputs:
@@ -29,39 +29,23 @@ jobs:
           cp -r /tmp/bundle/overlay-d38/. /tmp/d56ext/
           cp -r /tmp/bundle/overlay-d56/. /tmp/d56ext/
           mkdir -p harness && cp -r /tmp/bundle/harness/. harness/
-          for N in 3 4; do cp -r /tmp/d56ext /tmp/d56t$N; sed -i "s/self.crossOriginIsolated ? 2 : 1/self.crossOriginIsolated ? $N : 1/" /tmp/d56t$N/piper/worker.js; grep -c "crossOriginIsolated ? $N : 1" /tmp/d56t$N/piper/worker.js; done
-          cp -r /tmp/d56ext /tmp/d56cnt
-          node <<'NJS'
-          const fs=require('fs'); let s=fs.readFileSync('/tmp/d56cnt/piper/worker.js','utf8');
-          const a='self.postMessage({ id: m.id, loaded: true, ms: Math.round(performance.now() - t0), res: [] });';
-          const b='self.postMessage({ id: m.id, ab, ms: Math.round(performance.now() - t0) }, [ab]);';
-          if(s.split(a).length!==2) throw new Error('anchor A count '+(s.split(a).length-1));
-          if(s.split(b).length!==2) throw new Error('anchor B count '+(s.split(b).length-1));
-          s='var __spawnCount=0;(function(){var W=self.Worker;self.Worker=function(u,o){__spawnCount++;return new W(u,o);};})();\n'
-            +s.split(a).join('self.postMessage({ id: m.id, loaded: true, ms: Math.round(performance.now() - t0), res: [], spawned: __spawnCount });')
-             .split(b).join('self.postMessage({ id: m.id, ab, ms: Math.round(performance.now() - t0), spawned: __spawnCount }, [ab]);');
-          fs.writeFileSync('/tmp/d56cnt/piper/worker.js',s);
-          console.log('counters patch applied, __spawnCount refs:', (s.match(/__spawnCount/g)||[]).length);
-          NJS
-          ls /tmp/d38ext /tmp/d56ext | head -30
+          for N in 90 70; do cp -r /tmp/d56ext /tmp/d56s$N; sed -i "s/var SPLIT_MIN = 120, PART_MIN = 30;/var SPLIT_MIN = $N, PART_MIN = 30;/" /tmp/d56s$N/piper/shim.js; grep -c "var SPLIT_MIN = $N, PART_MIN = 30;" /tmp/d56s$N/piper/shim.js; done
+          ls /tmp/d56ext | head -10
           node harness/busy.js
-          sha256sum /tmp/d38ext/piper/shim.js /tmp/d56ext/piper/shim.js /tmp/d38ext/piper/worker.js /tmp/d56ext/piper/worker.js /tmp/d56cnt/piper/worker.js
-      - name: Install puppeteer-core and browsers
+          sha256sum /tmp/d56ext/piper/shim.js /tmp/d56s90/piper/shim.js /tmp/d56s70/piper/shim.js
+      - name: Install puppeteer-core and Chrome for Testing
         run: |
           cd harness && npm init -y >/dev/null && npm i puppeteer-core@25.18.1 >/dev/null
           CH=$(npx --yes @puppeteer/browsers install chrome@stable --path $HOME/cft | tail -1 | awk '{print $2}')
           echo "CHROME=$CH" >> $GITHUB_ENV; echo "$CH"
-          FF=$(npx --yes @puppeteer/browsers install firefox@stable --path $HOME/cft | tail -1 | awk '{print $2}')
-          echo "FF=$FF" >> $GITHUB_ENV; echo "$FF"
           sudo apt-get update -qq && sudo apt-get install -y -qq xvfb >/dev/null
-          sudo apt-get install -y -qq libgtk-3-0 libdbus-glib-1-2 libxt6 libx11-xcb1 >/dev/null || true
       - name: Run sweep (rotating order, per-run CPU/RAM capture)
         env:
           TRIALS: ${{ inputs.trials }}
         run: |
           mkdir -p harness/results
           cd harness
-          ALL=("single:/tmp/d38ext:fixture.html:8:8" "t2:/tmp/d56ext:fixture.html:8:8" "t3:/tmp/d56t3:fixture.html:8:8" "t4:/tmp/d56t4:fixture.html:8:8" "longt2:/tmp/d56ext:fixture-long.html:16:14" "longt4:/tmp/d56t4:fixture-long.html:16:14")
+          ALL=("t2:/tmp/d56ext:fixture.html:8:8" "s90:/tmp/d56s90:fixture.html:8:8" "s70:/tmp/d56s70:fixture.html:8:8" "longt2:/tmp/d56ext:fixture-long.html:16:14" "longs90:/tmp/d56s90:fixture-long.html:16:14" "longs70:/tmp/d56s70:fixture-long.html:16:14")
           for i in $(seq 1 $TRIALS); do
             for k in 0 1 2 3 4 5; do
               spec=${ALL[$(( (k + i - 1) % 6 ))]}
@@ -70,7 +54,5 @@ jobs:
               env EXT=$ext TAG=${tag}_$i FIXTURE=$fx NSENT=$nsent ENDN=$endn POLLTMO=$PT timeout 420 xvfb-run -a node rd-ci.js > results/log_${tag}_$i.txt 2>&1 || echo "run ${tag}_$i exit $?"
             done
           done
-      - name: Plain-page worker check with pthread counters (Chromium vs Firefox; not the extension context)
-        run: cd harness && PIPER_DIR=/tmp/d56cnt/piper CHROME=$CHROME FF=$FF timeout 900 node ff-ci.js || echo "ff-ci exit $?"
       - name: Summarize (no audio, hashes or user data are stored or uploaded)
         run: cd harness && node summarize.js
