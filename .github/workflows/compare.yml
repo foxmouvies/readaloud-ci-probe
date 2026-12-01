@@ -1,4 +1,4 @@
-name: threaded-vs-single probe
+name: thread-count and look-ahead sweep
 on:
   workflow_dispatch:
     inputs:
@@ -10,7 +10,7 @@ permissions:
 jobs:
   probe:
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -29,6 +29,8 @@ jobs:
           cp -r /tmp/bundle/overlay-d38/. /tmp/d56ext/
           cp -r /tmp/bundle/overlay-d56/. /tmp/d56ext/
           mkdir -p harness && cp -r /tmp/bundle/harness/. harness/
+          for N in 3 4; do cp -r /tmp/d56ext /tmp/d56t$N; sed -i "s/self.crossOriginIsolated ? 2 : 1/self.crossOriginIsolated ? $N : 1/" /tmp/d56t$N/piper/worker.js; grep -c "crossOriginIsolated ? $N : 1" /tmp/d56t$N/piper/worker.js; done
+          cp -r /tmp/d56ext /tmp/d56la1; sed -i 's/var LOOKAHEAD = 3,/var LOOKAHEAD = 1,/' /tmp/d56la1/piper/shim.js; grep -c "var LOOKAHEAD = 1," /tmp/d56la1/piper/shim.js
           ls /tmp/d38ext /tmp/d56ext | head -30
           node harness/busy.js
           sha256sum /tmp/d38ext/piper/shim.js /tmp/d56ext/piper/shim.js /tmp/d38ext/piper/worker.js /tmp/d56ext/piper/worker.js
@@ -38,15 +40,16 @@ jobs:
           CH=$(npx --yes @puppeteer/browsers install chrome@stable --path $HOME/cft | tail -1 | awk '{print $2}')
           echo "CHROME=$CH" >> $GITHUB_ENV; echo "$CH"
           sudo apt-get update -qq && sudo apt-get install -y -qq xvfb >/dev/null
-      - name: Run comparisons (alternating order)
+      - name: Run sweep (rotating order)
         env:
           TRIALS: ${{ inputs.trials }}
         run: |
           mkdir -p harness/results
           cd harness
+          ALL=("single:/tmp/d38ext" "t2:/tmp/d56ext" "t3:/tmp/d56t3" "t4:/tmp/d56t4" "t2la1:/tmp/d56la1")
           for i in $(seq 1 $TRIALS); do
-            if [ $((i % 2)) -eq 0 ]; then SPECS="threaded:/tmp/d56ext single:/tmp/d38ext"; else SPECS="single:/tmp/d38ext threaded:/tmp/d56ext"; fi
-            for spec in $SPECS; do
+            for k in 0 1 2 3 4; do
+              spec=${ALL[$(( (k + i - 1) % 5 ))]}
               IFS=: read tag ext <<<"$spec"
               EXT=$ext TAG=${tag}_$i NSENT=8 ENDN=8 timeout 420 xvfb-run -a node rd-ci.js > results/log_${tag}_$i.txt 2>&1 || echo "run ${tag}_$i exit $?"
             done
