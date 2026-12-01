@@ -1,0 +1,55 @@
+name: threaded-vs-single probe
+on:
+  workflow_dispatch:
+    inputs:
+      trials:
+        description: "trials per tree"
+        default: "3"
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Environment
+        run: |
+          nproc; lscpu | head -20; free -m
+          node harness/busy.js
+      - name: Build trees (public base commit + overlays)
+        run: |
+          git clone -q https://github.com/foxmouvies/Read-Aloud /tmp/ra
+          git -C /tmp/ra checkout -q 67feee6495677968f5ee9e910483ca419614b40e
+          mkdir -p /tmp/bundle && base64 -d bundle.b64 | tar xJ -C /tmp/bundle
+          for t in d38ext d56ext; do mkdir -p /tmp/$t; (cd /tmp/ra && tar c --exclude=.git --exclude=docs --exclude=scripts --exclude=node_modules .) | tar x -C /tmp/$t; done
+          cp -r /tmp/bundle/overlay-d38/. /tmp/d38ext/
+          cp -r /tmp/bundle/overlay-d38/. /tmp/d56ext/
+          cp -r /tmp/bundle/overlay-d56/. /tmp/d56ext/
+          mkdir -p harness && cp -r /tmp/bundle/harness/. harness/
+          ls /tmp/d38ext /tmp/d56ext | head -30
+          sha256sum /tmp/d38ext/piper/shim.js /tmp/d56ext/piper/shim.js /tmp/d38ext/piper/worker.js /tmp/d56ext/piper/worker.js
+      - name: Install puppeteer-core and Chrome for Testing
+        run: |
+          cd harness && npm init -y >/dev/null && npm i puppeteer-core@25.18.1 >/dev/null
+          CH=$(npx --yes @puppeteer/browsers install chrome@stable --path $HOME/cft | tail -1 | awk '{print $2}')
+          echo "CHROME=$CH" >> $GITHUB_ENV; echo "$CH"
+          sudo apt-get update -qq && sudo apt-get install -y -qq xvfb >/dev/null
+      - name: Run comparisons (alternating order)
+        env:
+          TRIALS: ${{ inputs.trials }}
+        run: |
+          mkdir -p harness/results
+          cd harness
+          for i in $(seq 1 $TRIALS); do
+            if [ $((i % 2)) -eq 0 ]; then SPECS="threaded:/tmp/d56ext single:/tmp/d38ext"; else SPECS="single:/tmp/d38ext threaded:/tmp/d56ext"; fi
+            for spec in $SPECS; do
+              IFS=: read tag ext <<<"$spec"
+              EXT=$ext TAG=${tag}_$i NSENT=8 ENDN=8 timeout 420 xvfb-run -a node rd-ci.js > results/log_${tag}_$i.txt 2>&1 || echo "run ${tag}_$i exit $?"
+            done
+          done
+      - name: Summarize (no audio, hashes or user data are stored or uploaded)
+        run: cd harness && node summarize.js
