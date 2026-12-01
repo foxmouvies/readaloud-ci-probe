@@ -1,4 +1,4 @@
-name: clause-split threshold A-B (scratch, no product change)
+name: dev cycle 2 recursive split + space-fallback + instrumentation (scratch, no product change)
 on:
   workflow_dispatch:
     inputs:
@@ -29,10 +29,68 @@ jobs:
           cp -r /tmp/bundle/overlay-d38/. /tmp/d56ext/
           cp -r /tmp/bundle/overlay-d56/. /tmp/d56ext/
           mkdir -p harness && cp -r /tmp/bundle/harness/. harness/
-          for N in 90 70; do cp -r /tmp/d56ext /tmp/d56s$N; sed -i "s/var SPLIT_MIN = 120, PART_MIN = 30;/var SPLIT_MIN = $N, PART_MIN = 30;/" /tmp/d56s$N/piper/shim.js; grep -c "var SPLIT_MIN = $N, PART_MIN = 30;" /tmp/d56s$N/piper/shim.js; done
+          for t in d56multi d56fb; do cp -r /tmp/d56ext /tmp/$t; done
+          cat > /tmp/patch7.js <<'NJS'
+          const fs = require('fs');
+          function buildFn(withFallback) {
+            return 'function splitClause(text) {\n' +
+          '    if (typeof text !== "string" || text.length < MULTI_GATE) return [text];\n' +
+          '    function once(t) {\n' +
+          '      var re = /[,;:]\\s+|\\s[\\u2013\\u2014-]\\s/g, m, best = -1, bd = 1e9, mid = t.length / 2;\n' +
+          '      while ((m = re.exec(t))) { var k = m.index + m[0].length; if (k < PART_MIN || t.length - k < PART_MIN) continue; var d = Math.abs(k - mid); if (d < bd) { bd = d; best = k; } }\n' +
+          (withFallback ? '      if (best < 0) { var sp = t.lastIndexOf(" ", Math.min(t.length - PART_MIN, Math.max(PART_MIN, Math.round(mid)))); if (sp >= PART_MIN) best = sp + 1; }\n' : '') +
+          '      if (best < 0) return [t];\n' +
+          '      var a = t.slice(0, best), b = t.slice(best); if (!a.trim() || !b.trim()) return [t];\n' +
+          '      return [a, b];\n' +
+          '    }\n' +
+          '    var out = [text];\n' +
+          '    for (var g = 0; g < 3; g++) {\n' +
+          '      var next = [], changed = false;\n' +
+          '      out.forEach(function (p) { if (p.length > PART_TARGET * 1.5) { var r = once(p); if (r.length === 2) { changed = true; next.push(r[0], r[1]); return; } } next.push(p); });\n' +
+          '      out = next; if (!changed) break;\n' +
+          '    }\n' +
+          '    return out;\n' +
+          '  }\n';
+          }
+          function patchShim(path, withFallback) {
+            let s = fs.readFileSync(path, 'utf8');
+            const gate = 'var SPLIT_MIN = 120, PART_MIN = 30;';
+            if (s.split(gate).length !== 2) throw new Error('gate anchor not unique in ' + path);
+            s = s.split(gate).join('var SPLIT_MIN = 120, PART_MIN = 30, MULTI_GATE = 75, PART_TARGET = 60;');
+            const i = s.indexOf('function splitClause(text) {');
+            const j = s.indexOf('\n  function expandTexts');
+            if (i < 0 || j < 0 || j < i) throw new Error('fn anchors ' + i + ' ' + j);
+            s = s.slice(0, i) + buildFn(withFallback) + s.slice(j + 1);
+            fs.writeFileSync(path, s);
+          }
+          function patchHarness(rdPath, sumPath) {
+            let r = fs.readFileSync(rdPath, 'utf8');
+            const a = 'texts:m.texts?m.texts.length:0';
+            if (r.split(a).length !== 2) throw new Error('rd anchor');
+            r = r.split(a).join("lens:(m.texts||[]).map(function(t){return typeof t==='string'?t.length:(t&&t.text?t.text.length:-1)}),texts:m.texts?m.texts.length:0");
+            fs.writeFileSync(rdPath, r);
+            let u = fs.readFileSync(sumPath, 'utf8');
+            const b = "const fs=require('fs');";
+            if (u.indexOf(b) !== 0) throw new Error('sum head anchor');
+            u = b + "\nfunction parseSent(s){try{return (JSON.parse(s||'[]')||[]).map(x=>({op:x.op,lens:x.lens})).slice(0,30);}catch(e){return null;}}" + u.slice(b.length);
+            const c = ',starts:ss.length,';
+            if (u.split(c).length !== 2) throw new Error('sum starts anchor');
+            u = u.split(c).join(c + 'durs:ss.map(e=>e.dur===undefined?null:+e.dur.toFixed(2)),sentOps:parseSent(o.sent),');
+            fs.writeFileSync(sumPath, u);
+          }
+          const mode = process.argv[2];
+          if (mode === 'shim') patchShim(process.argv[3], process.argv[4] === 'fb');
+          else if (mode === 'harness') patchHarness(process.argv[3], process.argv[4]);
+          else throw new Error('mode');
+          console.log('patched ok');
+          NJS
+          node /tmp/patch7.js shim /tmp/d56multi/piper/shim.js multi
+          node /tmp/patch7.js shim /tmp/d56fb/piper/shim.js fb
+          node /tmp/patch7.js harness harness/rd-ci.js harness/summarize.js
+          node --check /tmp/d56multi/piper/shim.js && node --check /tmp/d56fb/piper/shim.js && node --check harness/rd-ci.js && node --check harness/summarize.js
           ls /tmp/d56ext | head -10
           node harness/busy.js
-          sha256sum /tmp/d56ext/piper/shim.js /tmp/d56s90/piper/shim.js /tmp/d56s70/piper/shim.js
+          sha256sum /tmp/d56ext/piper/shim.js /tmp/d56multi/piper/shim.js /tmp/d56fb/piper/shim.js harness/rd-ci.js harness/summarize.js
       - name: Install puppeteer-core and Chrome for Testing
         run: |
           cd harness && npm init -y >/dev/null && npm i puppeteer-core@25.18.1 >/dev/null
@@ -45,7 +103,7 @@ jobs:
         run: |
           mkdir -p harness/results
           cd harness
-          ALL=("t2:/tmp/d56ext:fixture.html:8:8" "s90:/tmp/d56s90:fixture.html:8:8" "s70:/tmp/d56s70:fixture.html:8:8" "longt2:/tmp/d56ext:fixture-long.html:16:14" "longs90:/tmp/d56s90:fixture-long.html:16:14" "longs70:/tmp/d56s70:fixture-long.html:16:14")
+          ALL=("t2:/tmp/d56ext:fixture.html:8:8" "multi:/tmp/d56multi:fixture.html:8:8" "fb:/tmp/d56fb:fixture.html:8:8" "longt2:/tmp/d56ext:fixture-long.html:16:14" "longmulti:/tmp/d56multi:fixture-long.html:16:14" "longfb:/tmp/d56fb:fixture-long.html:16:14")
           for i in $(seq 1 $TRIALS); do
             for k in 0 1 2 3 4 5; do
               spec=${ALL[$(( (k + i - 1) % 6 ))]}
